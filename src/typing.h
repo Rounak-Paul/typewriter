@@ -1,7 +1,7 @@
 #ifndef TYPING_H
 #define TYPING_H
 
-#define MAX_WORDS   300
+#define MAX_WORDS   2000
 #define MAX_TYPED   30
 #define MAX_SAMPLES 600
 
@@ -22,6 +22,16 @@ typedef struct {
     double duration;
     int    started;
     int    finished;
+
+    /* Banked stats from recycled words (survive buffer shifts) */
+    int    banked_correct;     /* chars from fully correct words */
+    int    banked_incorrect;   /* wrong keystrokes */
+    int    banked_extra;       /* chars beyond word length */
+    int    banked_missed;      /* chars not typed in submitted words */
+    int    banked_total_keys;  /* all keystrokes */
+    int    banked_correct_words;
+    int    banked_incorrect_words;
+    int    banked_word_count;  /* how many submitted words have been banked */
 
     /* Per-second WPM history for graphing */
     float  wpm_history[MAX_SAMPLES];

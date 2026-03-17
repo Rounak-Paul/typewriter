@@ -13,3 +13,5 @@ add_executable(typewriter
 
 target_include_directories(typewriter PRIVATE include src)
 target_compile_options(typewriter PRIVATE -Wall -Wextra -Wpedantic)
+
+install(TARGETS typewriter DESTINATION bin)

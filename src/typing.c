@@ -11,46 +11,68 @@
 /* ------------------------------------------------------------------ */
 
 static void count_stats(const TypingTest *t,
-                        int *out_correct, int *out_incorrect,
-                        int *out_extra, int *out_missed,
-                        int *out_total)
+                        int *out_correct_chars,   /* chars in fully correct words */
+                        int *out_incorrect_chars,  /* wrong keystrokes */
+                        int *out_extra_chars,      /* chars typed beyond word length */
+                        int *out_missed_chars,     /* chars not typed in submitted words */
+                        int *out_total_keystrokes) /* all keystrokes (for raw wpm) */
 {
-    int correct = 0, incorrect = 0, extra = 0, missed = 0, total = 0;
+    /* Start with banked stats from recycled words */
+    int correct_chars = t->banked_correct;
+    int incorrect_chars = t->banked_incorrect;
+    int extra = t->banked_extra;
+    int missed = t->banked_missed;
+    int total_keys = t->banked_total_keys;
+
     int last = t->current_word + 1;
     if (last > t->num_words) last = t->num_words;
 
     for (int i = 0; i < last; i++) {
         const Word *w = &t->words[i];
+        int is_submitted = (i < t->current_word);
+
         int min_len = w->typed_len < w->target_len ? w->typed_len : w->target_len;
 
-        for (int j = 0; j < min_len; j++) {
-            if (w->typed[j] == w->target[j])
-                correct++;
-            else
-                incorrect++;
+        /* Check if word is perfectly correct */
+        int word_correct = (w->typed_len == w->target_len);
+        for (int j = 0; j < min_len && word_correct; j++) {
+            if (w->typed[j] != w->target[j])
+                word_correct = 0;
         }
 
-        if (w->typed_len > w->target_len)
-            extra += w->typed_len - w->target_len;
+        /* Count individual char errors for accuracy */
+        int word_misses = 0;
+        for (int j = 0; j < min_len; j++) {
+            if (w->typed[j] != w->target[j])
+                word_misses++;
+        }
 
-        /* Only count missed for words already submitted (past words) */
-        if (i < t->current_word && w->typed_len < w->target_len)
+        int word_extra = 0;
+        if (w->typed_len > w->target_len)
+            word_extra = w->typed_len - w->target_len;
+
+        extra += word_extra;
+
+        if (is_submitted && w->typed_len < w->target_len)
             missed += w->target_len - w->typed_len;
 
-        total += w->typed_len;
+        /* MonkeyType WPM: only chars from fully correct submitted words */
+        if (is_submitted && word_correct)
+            correct_chars += w->target_len + 1; /* +1 for the space */
 
-        /* Spaces between completed words count as correct chars */
-        if (i < t->current_word) {
-            correct++;
-            total++;
-        }
+        incorrect_chars += word_misses + word_extra;
+
+        /* Raw WPM: every keystroke */
+        total_keys += w->typed_len;
+        if (is_submitted)
+            total_keys++; /* space */
     }
 
-    if (out_correct)   *out_correct   = correct;
-    if (out_incorrect) *out_incorrect = incorrect;
-    if (out_extra)     *out_extra     = extra;
-    if (out_missed)    *out_missed    = missed;
-    if (out_total)     *out_total     = total;
+    if (out_correct_chars)    *out_correct_chars   = correct_chars;
+    if (out_incorrect_chars)  *out_incorrect_chars  = incorrect_chars;
+    if (out_extra_chars)      *out_extra_chars      = extra;
+    if (out_missed_chars)     *out_missed_chars     = missed;
+    if (out_total_keystrokes) *out_total_keystrokes = total_keys;
 }
 
 static float calc_wpm(int chars, double secs) {
@@ -72,26 +94,94 @@ static double remaining(const TypingTest *t) {
 /*  Init                                                              */
 /* ------------------------------------------------------------------ */
 
+static void add_word(TypingTest *t) {
+    if (t->num_words >= MAX_WORDS) return;
+    Word *w = &t->words[t->num_words];
+    const char *s = words_get_random();
+    int len = (int)strlen(s);
+    if (len > MAX_TYPED) len = MAX_TYPED;
+    memcpy(w->target, s, len);
+    w->target[len] = '\0';
+    w->target_len  = len;
+    w->typed_len   = 0;
+    w->typed[0]    = '\0';
+    t->num_words++;
+}
+
+/* Compute stats for a single submitted word and add to banked totals */
+static void bank_word(TypingTest *t, const Word *w) {
+    int min_len = w->typed_len < w->target_len ? w->typed_len : w->target_len;
+
+    int word_correct = (w->typed_len == w->target_len);
+    for (int j = 0; j < min_len && word_correct; j++) {
+        if (w->typed[j] != w->target[j])
+            word_correct = 0;
+    }
+
+    int misses = 0;
+    for (int j = 0; j < min_len; j++) {
+        if (w->typed[j] != w->target[j])
+            misses++;
+    }
+
+    int word_extra = 0;
+    if (w->typed_len > w->target_len)
+        word_extra = w->typed_len - w->target_len;
+
+    if (word_correct)
+        t->banked_correct += w->target_len + 1;
+
+    t->banked_incorrect += misses + word_extra;
+    t->banked_extra     += word_extra;
+
+    if (w->typed_len < w->target_len)
+        t->banked_missed += w->target_len - w->typed_len;
+
+    t->banked_total_keys += w->typed_len + 1; /* +1 for space */
+
+    if (word_correct)
+        t->banked_correct_words++;
+    else if (w->typed_len > 0)
+        t->banked_incorrect_words++;
+
+    t->banked_word_count++;
+}
+
+/* Recycle: bank stats from old words, then shift buffer */
+static void recycle_words(TypingTest *t) {
+    if (t->current_word < 100) return;
+    int shift = t->current_word - 10;
+
+    /* Bank stats for all submitted words being shifted out */
+    for (int i = 0; i < shift && i < t->current_word; i++)
+        bank_word(t, &t->words[i]);
+
+    int remaining = t->num_words - shift;
+    memmove(t->words, t->words + shift, (size_t)remaining * sizeof(Word));
+    t->num_words     -= shift;
+    t->current_word  -= shift;
+    t->scroll_word   -= shift;
+    if (t->scroll_word < 0) t->scroll_word = 0;
+}
+
+static void ensure_words(TypingTest *t) {
+    /* Keep at least 80 words ahead of cursor */
+    if (t->num_words - t->current_word < 80) {
+        recycle_words(t);
+        while (t->num_words - t->current_word < 200 && t->num_words < MAX_WORDS)
+            add_word(t);
+    }
+}
+
 void typing_init(TypingTest *t, int duration_secs) {
     memset(t, 0, sizeof(*t));
     t->duration      = (double)duration_secs;
     t->visible_lines = 3;
+    t->num_words     = 0;
 
-    int count = duration_secs * 4;
-    if (count > MAX_WORDS) count = MAX_WORDS;
-    if (count < 20) count = 20;
-    t->num_words = count;
-
-    for (int i = 0; i < count; i++) {
-        const char *w = words_get_random();
-        int len = (int)strlen(w);
-        if (len > MAX_TYPED) len = MAX_TYPED;
-        memcpy(t->words[i].target, w, len);
-        t->words[i].target[len] = '\0';
-        t->words[i].target_len  = len;
-        t->words[i].typed_len   = 0;
-        t->words[i].typed[0]    = '\0';
-    }
+    /* Pre-fill 200 words */
+    while (t->num_words < 200)
+        add_word(t);
 
     tui_get_size(&t->term_width, &t->term_height);
     t->text_width = t->term_width - 10;
@@ -146,6 +236,7 @@ int typing_handle_key(TypingTest *t, int key) {
         if (cw->typed_len > 0 || t->current_word > 0) {
             if (t->current_word < t->num_words - 1)
                 t->current_word++;
+            ensure_words(t);
         }
         return 0;
     }
@@ -376,20 +467,29 @@ TestResult typing_get_result(TypingTest *t) {
     TestResult r;
     memset(&r, 0, sizeof(r));
 
-    int total_typed = 0;
+    int total_keys = 0;
     count_stats(t, &r.correct_chars, &r.incorrect_chars,
-                &r.extra_chars, &r.missed_chars, &total_typed);
+                &r.extra_chars, &r.missed_chars, &total_keys);
 
     r.wpm     = calc_wpm(r.correct_chars, t->duration);
-    r.raw_wpm = calc_wpm(total_typed, t->duration);
+    r.raw_wpm = calc_wpm(total_keys, t->duration);
 
-    int denom = r.correct_chars + r.incorrect_chars + r.extra_chars;
-    r.accuracy = denom > 0 ? (float)r.correct_chars / (float)denom * 100.0f : 100.0f;
+    /* Accuracy = correct keystrokes / total keystrokes */
+    int correct_keys = total_keys - r.incorrect_chars;
+    if (correct_keys < 0) correct_keys = 0;
+    r.accuracy = total_keys > 0
+               ? (float)correct_keys / (float)total_keys * 100.0f
+               : 100.0f;
 
     int last = t->current_word + 1;
     if (last > t->num_words) last = t->num_words;
-    r.total_words = last;
 
+    /* Start with banked word counts */
+    r.correct_words   = t->banked_correct_words;
+    r.incorrect_words = t->banked_incorrect_words;
+    r.total_words     = t->banked_word_count;
+
+    /* Add words still in the buffer */
     for (int i = 0; i < last; i++) {
         const Word *w = &t->words[i];
         if (w->typed_len == w->target_len &&
@@ -397,6 +497,7 @@ TestResult typing_get_result(TypingTest *t) {
             r.correct_words++;
         else if (w->typed_len > 0)
             r.incorrect_words++;
+        r.total_words++;
     }
 
     r.wpm_history     = t->wpm_history;
