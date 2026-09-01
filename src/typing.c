@@ -300,7 +300,11 @@ static int word_display_len(const Word *w) {
 }
 
 static void update_scroll(TypingTest *t) {
-    /* Count how many lines the current word is relative to scroll_word */
+    /* Current word should stay pinned to the 2nd visible line (index 1)
+     * once typing has advanced past the first line, so the cursor never
+     * drifts down to the last visible line before scrolling. */
+    int pin_line = t->visible_lines > 1 ? 1 : 0;
+
     for (;;) {
         int line = 0, x = 0;
         for (int i = t->scroll_word; i <= t->current_word && i < t->num_words; i++) {
@@ -312,7 +316,7 @@ static void update_scroll(TypingTest *t) {
             x += wlen + 1;
         }
 
-        if (line < t->visible_lines) break;
+        if (line <= pin_line) break;
 
         /* Skip one line of words from the top */
         int sx = 0;
